@@ -184,7 +184,7 @@ function resolveAiServerConfig(): ResolvedAiConfig {
   const geminiEnvKey = (process.env.GEMINI_API_KEY || '').trim();
   const customApiKey = (process.env.CUSTOM_AI_API_KEY || '').trim();
   const openAiKey = (process.env.OPENAI_API_KEY || '').trim();
-  const customModel = (process.env.CUSTOM_AI_MODEL || 'gpt-4o-mini').trim();
+  const customModelEnv = (process.env.CUSTOM_AI_MODEL || '').trim();
   const customAuthHeader = (process.env.CUSTOM_AI_AUTH_HEADER || 'authorization').trim().toLowerCase();
 
   const geminiKey = (aiApiKey.startsWith('AIza') ? aiApiKey : '') || geminiEnvKey;
@@ -200,13 +200,17 @@ function resolveAiServerConfig(): ResolvedAiConfig {
         geminiKey,
         customUrl: null,
         customKey: '',
-        customModel,
+        customModel: customModelEnv,
         customAuthHeader,
         isOpenAiCompatible: false,
         invalidCustomUrl: true,
         missingCustomUrl: false,
       };
     }
+    if (validatedUrl.pathname === '/v1' || validatedUrl.pathname === '/v1/') {
+      validatedUrl.pathname = '/v1/chat/completions';
+    }
+    const isOpenAiUrl = validatedUrl.hostname.includes('openai.com');
     return {
       configured: Boolean(token),
       mode: token ? 'custom_api' : 'unconfigured',
@@ -214,9 +218,9 @@ function resolveAiServerConfig(): ResolvedAiConfig {
       geminiKey,
       customUrl: validatedUrl,
       customKey: token,
-      customModel,
+      customModel: customModelEnv || (isOpenAiUrl ? 'gpt-4o-mini' : ''),
       customAuthHeader,
-      isOpenAiCompatible: validatedUrl.hostname.includes('openai.com'),
+      isOpenAiCompatible: isOpenAiUrl,
       invalidCustomUrl: false,
       missingCustomUrl: false,
     };
@@ -231,7 +235,7 @@ function resolveAiServerConfig(): ResolvedAiConfig {
       geminiKey,
       customUrl: new URL('https://api.openai.com/v1/chat/completions'),
       customKey: token,
-      customModel,
+      customModel: customModelEnv || 'gpt-4o-mini',
       customAuthHeader: 'authorization',
       isOpenAiCompatible: true,
       invalidCustomUrl: false,
@@ -247,7 +251,7 @@ function resolveAiServerConfig(): ResolvedAiConfig {
       geminiKey,
       customUrl: null,
       customKey: '',
-      customModel,
+      customModel: customModelEnv,
       customAuthHeader,
       isOpenAiCompatible: false,
       invalidCustomUrl: false,
@@ -539,41 +543,75 @@ export function createApiApp(options?: { attachApiNotFoundHandler?: boolean }): 
             ? { 'x-api-key': aiCfg.customKey }
             : { Authorization: `Bearer ${aiCfg.customKey}` };
 
-        const externalRes = await fetch(aiCfg.customUrl.toString(), {
+        const requestPayload = JSON.stringify({
+          ...(aiCfg.customModel ? { model: aiCfg.customModel } : {}),
+          messages: [
+            { role: 'system', content: systemInstruction },
+            ...history.map((h: { role: 'user' | 'model'; text: string }) => ({
+              role: h.role === 'model' ? 'assistant' : 'user',
+              content: h.text,
+            })),
+            { role: 'user', content: rawMessage },
+          ],
+          temperature: 0.6,
+        });
+
+        let targetUrl = aiCfg.customUrl.toString();
+        let externalRes = await fetch(targetUrl, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             ...authHeaders,
           },
-          body: JSON.stringify({
-            model: aiCfg.customModel || 'gpt-4o-mini',
-            messages: [
-              { role: 'system', content: systemInstruction },
-              ...history.map((h: { role: 'user' | 'model'; text: string }) => ({
-                role: h.role === 'model' ? 'assistant' : 'user',
-                content: h.text,
-              })),
-              { role: 'user', content: rawMessage },
-            ],
-            temperature: 0.6,
-          }),
+          body: requestPayload,
           signal: AbortSignal.timeout(25000),
         });
+
+        // If the user entered only the provider root domain (e.g. https://api.provedor.com) and got 405, retry /v1/chat/completions on the same origin
+        if (
+          externalRes.status === 405 &&
+          (aiCfg.customUrl.pathname === '/' || aiCfg.customUrl.pathname === '')
+        ) {
+          const fallbackUrl = new URL('/v1/chat/completions', aiCfg.customUrl.origin).toString();
+          const retryRes = await fetch(fallbackUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...authHeaders,
+            },
+            body: requestPayload,
+            signal: AbortSignal.timeout(25000),
+          });
+          if (retryRes.status !== 405 && retryRes.status !== 404) {
+            externalRes = retryRes;
+            targetUrl = fallbackUrl;
+          }
+        }
 
         const rawBody = await externalRes.text();
         let payload: any = {};
         try {
           payload = rawBody ? JSON.parse(rawBody) : {};
         } catch {
+          if (externalRes.status === 405) {
+            return res.status(405).json({
+              error: `Erro HTTP 405 em CUSTOM_AI_API_URL (${aiCfg.customUrl.origin}${aiCfg.customUrl.pathname}): essa URL não aceita POST. Coloque o endereço completo da API de IA (ex: https://.../v1/chat/completions), e não a página principal do site.`,
+            });
+          }
           const looksHtml = rawBody.trim().toLowerCase().startsWith('<!doctype') || rawBody.trim().toLowerCase().startsWith('<html');
           return res.status(502).json({
             error: looksHtml
               ? 'O endereço configurado em CUSTOM_AI_API_URL retornou uma página HTML em vez de JSON. Verifique se a URL aponta para a rota de API de chat.'
-              : 'A API de IA configurada retornou uma resposta fora do formato JSON.',
+              : `A API de IA configurada (${targetUrl}) retornou uma resposta fora do formato JSON.`,
           });
         }
 
         if (!externalRes.ok) {
+          if (externalRes.status === 405) {
+            return res.status(405).json({
+              error: `Erro HTTP 405 em CUSTOM_AI_API_URL (${aiCfg.customUrl.origin}${aiCfg.customUrl.pathname}): método POST não aceito nessa rota. Verifique se você colocou a URL completa do endpoint de chat do seu provedor (ex: https://.../v1/chat/completions) e não o endereço do seu próprio site.`,
+            });
+          }
           const errMsg = payload?.error?.message || payload?.error || `HTTP ${externalRes.status}`;
           return res.status(externalRes.status >= 400 ? externalRes.status : 502).json({
             error: `Erro na API de IA configurada (${aiCfg.activeEnvVarName}): ${errMsg}`,

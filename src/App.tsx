@@ -51,9 +51,46 @@ import { AdminSellerPanel } from './components/AdminSellerPanel';
 import { CheckoutDrawer } from './components/CheckoutDrawer';
 import { AiAssistantWidget } from './components/AiAssistantWidget';
 
+function getSectionFromLocation(): AppSection {
+  if (typeof window === 'undefined') return 'vitrine';
+  const rawPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  const rawHash = window.location.hash.replace(/^#\/?/, '').toLowerCase();
+  const candidate = rawPath.split('/').filter(Boolean)[0] || rawHash;
+
+  switch (candidate) {
+    case 'servicos':
+    case 'lojas':
+    case 'rastreio':
+    case 'assistente':
+    case 'painel':
+      return candidate;
+    default:
+      return 'vitrine';
+  }
+}
+
 function MainApp() {
-  const [activeSection, setActiveSection] = useState<AppSection>('vitrine');
+  const [activeSection, setActiveSection] = useState<AppSection>(() => getSectionFromLocation());
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+
+  const navigateToSection = useCallback((section: AppSection) => {
+    setActiveSection(section);
+    if (typeof window !== 'undefined') {
+      const targetPath = section === 'vitrine' ? '/' : `/${section}`;
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ section }, '', targetPath);
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setActiveSection(getSectionFromLocation());
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   // Auth & User state
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -659,7 +696,7 @@ function MainApp() {
 
       <Header
         activeSection={activeSection}
-        onNavigate={setActiveSection}
+        onNavigate={navigateToSection}
         cartCount={totalCartItems}
         onOpenCart={() => setCartOpen(true)}
         userProfile={userProfile}
@@ -675,7 +712,7 @@ function MainApp() {
             videoLinks={videoLinks}
             onAddToCart={handleAddProductToCart}
             onBuyNow={handleAddProductToCart}
-            onNavigate={setActiveSection}
+            onNavigate={navigateToSection}
           />
         )}
 
@@ -683,7 +720,7 @@ function MainApp() {
           <ServicesView
             services={services}
             onHireService={handleHireService}
-            onNavigate={setActiveSection}
+            onNavigate={navigateToSection}
           />
         )}
 
@@ -692,7 +729,7 @@ function MainApp() {
             partnerStores={partnerStores}
             products={products}
             onAddToCart={handleAddProductToCart}
-            onNavigate={setActiveSection}
+            onNavigate={navigateToSection}
           />
         )}
 
@@ -702,6 +739,15 @@ function MainApp() {
             userProfile={userProfile}
             onLogin={() => void handleLogin()}
             onUpdateOrderStatus={handleUpdateOrderStatus}
+          />
+        )}
+
+        {activeSection === 'assistente' && (
+          <AiAssistantWidget
+            products={products}
+            services={services}
+            partnerStores={partnerStores}
+            userProfile={userProfile}
           />
         )}
 
@@ -731,7 +777,7 @@ function MainApp() {
             onUpdateOrderStatus={handleUpdateOrderStatus}
             onSavePaymentConfig={handleSavePaymentConfig}
             onSeedStarterData={handleSeedStarterData}
-            onNavigate={setActiveSection}
+            onNavigate={navigateToSection}
           />
         )}
       </main>
@@ -739,34 +785,41 @@ function MainApp() {
       <footer className="bg-white border-t border-slate-200 py-8 mt-16">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
           <p>© {new Date().getFullYear()} Vértice Commerce · Produtos, Serviços & Logística GPS</p>
-          <div className="flex items-center gap-6">
+          <div className="flex flex-wrap items-center justify-center gap-6">
             <button
               type="button"
-              onClick={() => setActiveSection('vitrine')}
+              onClick={() => navigateToSection('vitrine')}
               className="hover:text-slate-900 cursor-pointer"
             >
               Vitrine
             </button>
             <button
               type="button"
-              onClick={() => setActiveSection('servicos')}
+              onClick={() => navigateToSection('servicos')}
               className="hover:text-slate-900 cursor-pointer"
             >
               Serviços
             </button>
             <button
               type="button"
-              onClick={() => setActiveSection('lojas')}
+              onClick={() => navigateToSection('lojas')}
               className="hover:text-slate-900 cursor-pointer"
             >
               Lojas Parceiras
             </button>
             <button
               type="button"
-              onClick={() => setActiveSection('rastreio')}
+              onClick={() => navigateToSection('rastreio')}
               className="hover:text-slate-900 cursor-pointer"
             >
               Rastreio GPS
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateToSection('assistente')}
+              className="hover:text-slate-900 cursor-pointer"
+            >
+              Assistente IA
             </button>
           </div>
         </div>
@@ -792,14 +845,7 @@ function MainApp() {
         providers={providers}
         paymentConfigs={paymentConfigs}
         onCreateOrders={handleCreateOrders}
-        onGoToTracking={() => setActiveSection('rastreio')}
-      />
-
-      <AiAssistantWidget
-        products={products}
-        services={services}
-        partnerStores={partnerStores}
-        userProfile={userProfile}
+        onGoToTracking={() => navigateToSection('rastreio')}
       />
     </div>
   );

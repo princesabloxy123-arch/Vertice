@@ -18,6 +18,7 @@ const NAV_ITEMS: Array<{ id: AppSection; label: string }> = [
   { id: 'servicos', label: 'Serviços' },
   { id: 'lojas', label: 'Lojas Parceiras' },
   { id: 'rastreio', label: 'Rastreio GPS' },
+  { id: 'assistente', label: 'Assistente IA' },
   { id: 'painel', label: 'Painel' },
 ];
 
@@ -33,7 +34,7 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-slate-200">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
         {/* Zone 1: Single text element wordmark */}
         <button
           type="button"

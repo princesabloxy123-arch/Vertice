@@ -179,4 +179,4 @@ export interface CartItem {
   originLng: number;
 }
 
-export type AppSection = 'vitrine' | 'servicos' | 'lojas' | 'rastreio' | 'painel';
+export type AppSection = 'vitrine' | 'servicos' | 'lojas' | 'rastreio' | 'assistente' | 'painel';

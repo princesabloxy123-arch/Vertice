@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bot,
+  Check,
+  Copy,
+  Link2,
   Loader2,
-  MessageSquare,
   Mic,
   Send,
   Square,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react';
 import { PartnerStore, Product, ServiceItem, UserProfile } from '../types';
 import { safeFetchJson } from '../utils/safeFetchJson';
@@ -24,6 +25,7 @@ interface AssistantServerConfig {
   mode: 'gemini' | 'custom_api' | 'unconfigured';
   activeEnvVarName: string | null;
   invalidCustomUrl?: boolean;
+  missingCustomUrl?: boolean;
   sttProvider: 'custom_api' | 'browser_open';
   ttsProvider: 'custom_api' | 'browser_open';
   voiceInputAvailable: boolean;
@@ -71,6 +73,7 @@ const QUICK_PROMPTS = [
   'Como cadastro meus produtos para vender?',
   'Quais formas de pagamento e APIs o site usa?',
   'Como funciona o rastreamento por GPS?',
+  'Como crio e gerencio serviços no painel?',
   'Como configuro a minha API na Vercel?',
 ];
 
@@ -160,7 +163,6 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
   partnerStores,
   userProfile,
 }) => {
-  const [isOpen, setIsOpen] = useState(false);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -169,6 +171,7 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
   const [playingMessageId, setPlayingMessageId] = useState<string | null>(null);
   const [ttsLoadingId, setTtsLoadingId] = useState<string | null>(null);
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState(false);
   const [serverConfig, setServerConfig] = useState<AssistantServerConfig | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -187,6 +190,11 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
   const speechSessionRef = useRef<number>(0);
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
   const activeAudioUrlRef = useRef<string | null>(null);
+
+  const chatAddress =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/assistente`
+      : '/assistente';
 
   const stopPlayback = useCallback(() => {
     speechSessionRef.current += 1;
@@ -236,10 +244,9 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [messages, isOpen, audioNotice]);
+  }, [messages, audioNotice]);
 
   useEffect(() => {
-    if (!isOpen) return;
     let cancelled = false;
     safeFetchJson<AssistantServerConfig>('/api/assistant/config')
       .then((res) => {
@@ -253,57 +260,54 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen]);
+  }, []);
 
-  const speakViaBrowser = useCallback(
-    (messageId: string, rawText: string) => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        setAudioNotice(
-          'Este navegador não suporta alto-falante nativo. Configure CUSTOM_TTS_API_URL na Vercel para usar áudio externo.'
-        );
+  const speakViaBrowser = useCallback((messageId: string, rawText: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setAudioNotice(
+        'Este navegador não suporta alto-falante nativo. Configure CUSTOM_TTS_API_URL na Vercel para usar áudio externo.'
+      );
+      return;
+    }
+
+    const cleaned = cleanTextForSpeech(rawText);
+    if (!cleaned) return;
+
+    const sessionId = speechSessionRef.current + 1;
+    speechSessionRef.current = sessionId;
+    window.speechSynthesis.cancel();
+
+    const chunks = splitSpeechChunks(cleaned);
+    const ptVoice = pickPortugueseVoice();
+    setPlayingMessageId(messageId);
+
+    const speakNext = (index: number) => {
+      if (speechSessionRef.current !== sessionId || index >= chunks.length) {
+        if (speechSessionRef.current === sessionId) {
+          setPlayingMessageId(null);
+        }
         return;
       }
 
-      const cleaned = cleanTextForSpeech(rawText);
-      if (!cleaned) return;
-
-      const sessionId = speechSessionRef.current + 1;
-      speechSessionRef.current = sessionId;
-      window.speechSynthesis.cancel();
-
-      const chunks = splitSpeechChunks(cleaned);
-      const ptVoice = pickPortugueseVoice();
-      setPlayingMessageId(messageId);
-
-      const speakNext = (index: number) => {
-        if (speechSessionRef.current !== sessionId || index >= chunks.length) {
-          if (speechSessionRef.current === sessionId) {
-            setPlayingMessageId(null);
-          }
-          return;
-        }
-
-        const utterance = new SpeechSynthesisUtterance(chunks[index]);
-        utterance.lang = 'pt-BR';
-        utterance.rate = 1.02;
-        if (ptVoice) {
-          utterance.voice = ptVoice;
-        }
-        utterance.onend = () => {
-          speakNext(index + 1);
-        };
-        utterance.onerror = () => {
-          if (speechSessionRef.current === sessionId) {
-            setPlayingMessageId(null);
-          }
-        };
-        window.speechSynthesis.speak(utterance);
+      const utterance = new SpeechSynthesisUtterance(chunks[index]);
+      utterance.lang = 'pt-BR';
+      utterance.rate = 1.02;
+      if (ptVoice) {
+        utterance.voice = ptVoice;
+      }
+      utterance.onend = () => {
+        speakNext(index + 1);
       };
+      utterance.onerror = () => {
+        if (speechSessionRef.current === sessionId) {
+          setPlayingMessageId(null);
+        }
+      };
+      window.speechSynthesis.speak(utterance);
+    };
 
-      speakNext(0);
-    },
-    []
-  );
+    speakNext(0);
+  }, []);
 
   const speakMessage = useCallback(
     async (messageId: string, text: string) => {
@@ -315,7 +319,6 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
       stopPlayback();
       setAudioNotice(null);
 
-      // Open browser speech by default unless user configured a custom TTS API in Vercel
       if (!serverConfig || serverConfig.ttsProvider !== 'custom_api') {
         speakViaBrowser(messageId, text);
         return;
@@ -475,7 +478,6 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
   );
 
   const startOrStopRecording = async () => {
-    // Stop active recording / listening
     if (isRecording) {
       if (speechRecRef.current) {
         speechRecRef.current.stop();
@@ -491,7 +493,6 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
     stopPlayback();
     setAudioNotice(null);
 
-    // If user did NOT configure a custom external STT API on Vercel, use open browser Web Speech Recognition
     const useCustomSttApi = serverConfig?.sttProvider === 'custom_api';
     const SpeechRecCtor = getSpeechRecognitionCtor();
 
@@ -548,7 +549,6 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
       }
     }
 
-    // Custom Vercel STT API path (MediaRecorder -> /api/assistant/transcribe)
     if (!useCustomSttApi && !SpeechRecCtor) {
       setAudioNotice(
         'Reconhecimento nativo indisponível neste navegador. Configure CUSTOM_STT_API_URL na Vercel ou use Chrome/Edge.'
@@ -650,11 +650,104 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
     void sendMessage(input);
   };
 
+  const handleCopyAddress = async () => {
+    try {
+      await navigator.clipboard.writeText(chatAddress);
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 2000);
+    } catch {
+      // Clipboard blocked
+    }
+  };
+
   return (
-    <div className="fixed bottom-5 right-5 z-40">
-      {isOpen ? (
-        <div className="w-[345px] sm:w-[410px] h-[560px] bg-white border border-slate-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
-          <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 pb-6">
+        <div>
+          <p className="text-xs font-medium text-blue-700 mb-1">
+            Atendimento Inteligente por Voz & Texto
+          </p>
+          <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">
+            Chat Oficial do Robô Assistente
+          </h1>
+          <p className="text-sm text-slate-600 mt-1 max-w-2xl">
+            Tire dúvidas sobre produtos, pagamentos por Cartão/Pix/Boleto, rastreamento GPS ou aprenda a cadastrar suas vendas usando texto ou microfone.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-3 py-2 shrink-0">
+          <Link2 className="w-4 h-4 text-slate-400 shrink-0" />
+          <span className="text-xs font-mono-num text-slate-700 max-w-[230px] sm:max-w-[290px] truncate">
+            {chatAddress}
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleCopyAddress()}
+            className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {copiedUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copiedUrl ? 'Copiado' : 'Copiar link'}</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left column: Quick Prompts & API Info */}
+        <aside className="lg:col-span-4 space-y-4">
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+            <div className="flex items-center gap-2.5">
+              <Bot className="w-5 h-5 text-blue-700 shrink-0" />
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Status da API & Voz</h2>
+                <p className="text-xs text-slate-500">
+                  {serverConfig?.configured
+                    ? `Conectada (${serverConfig.activeEnvVarName || 'Vercel'})`
+                    : 'Aguardando configuração na Vercel'}
+                </p>
+              </div>
+            </div>
+
+            <div className="text-xs text-slate-600 space-y-1 pt-2 border-t border-slate-100">
+              <p>
+                <strong>Microfone e Alto-falante:</strong> Abertos em português (`pt-BR`).
+              </p>
+              <p>
+                <strong>Endereço direto:</strong>{' '}
+                <span className="font-mono-num text-slate-800">/assistente</span>
+              </p>
+            </div>
+
+            {serverConfig && !serverConfig.configured && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 leading-relaxed">
+                <strong>Variáveis na Vercel:</strong> configure{' '}
+                <code className="font-mono bg-amber-100 px-1 rounded">CUSTOM_AI_API_URL</code> +{' '}
+                <code className="font-mono bg-amber-100 px-1 rounded">CUSTOM_AI_API_KEY</code> (ou{' '}
+                <code className="font-mono bg-amber-100 px-1 rounded">AI_API_KEY</code>).
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+            <h2 className="text-sm font-bold text-slate-900">Perguntas Rápidas</h2>
+            <div className="space-y-2">
+              {QUICK_PROMPTS.map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  disabled={loading || transcribing || isRecording}
+                  onClick={() => void sendMessage(q)}
+                  className="w-full text-left px-3 py-2.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 text-xs font-medium rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+          </div>
+        </aside>
+
+        {/* Right column: Dedicated Chat Window */}
+        <section className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl shadow-sm flex flex-col h-[580px] overflow-hidden">
+          <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <Bot className="w-5 h-5 text-blue-400 shrink-0" />
               <div className="min-w-0">
@@ -663,72 +756,44 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
                 </p>
                 <p className="text-[11px] text-slate-300 mt-1 truncate">
                   {serverConfig?.configured
-                    ? `API: ${serverConfig.activeEnvVarName || 'Vercel'} · Áudio aberto`
-                    : serverConfig
-                    ? 'Áudio aberto · Conecte sua API na Vercel'
-                    : 'Atendimento por voz e texto'}
+                    ? `API ativa (${serverConfig.activeEnvVarName || 'Vercel'}) · Áudio aberto`
+                    : 'Áudio aberto · Pronto para atender'}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !autoSpeak;
-                  setAutoSpeak(next);
-                  if (!next) {
-                    stopPlayback();
-                  }
-                }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  autoSpeak
-                    ? 'bg-blue-700 text-white hover:bg-blue-600'
-                    : 'bg-slate-800 text-slate-300 hover:text-white'
-                }`}
-                title={
-                  autoSpeak
-                    ? 'Alto-falante automático ligado (clique para silenciar)'
-                    : 'Alto-falante automático desligado (clique para ativar)'
-                }
-                aria-label="Alternar leitura em voz alta"
-              >
-                {autoSpeak ? (
-                  <Volume2 className="w-3.5 h-3.5" />
-                ) : (
-                  <VolumeX className="w-3.5 h-3.5" />
-                )}
-                <span>{autoSpeak ? 'Voz ativa' : 'Mudo'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
+            <button
+              type="button"
+              onClick={() => {
+                const next = !autoSpeak;
+                setAutoSpeak(next);
+                if (!next) {
                   stopPlayback();
-                  stopBrowserRecognition();
-                  setIsOpen(false);
-                }}
-                className="p-1.5 text-slate-300 hover:text-white rounded-lg cursor-pointer"
-                aria-label="Fechar assistente"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                autoSpeak
+                  ? 'bg-blue-700 text-white hover:bg-blue-600'
+                  : 'bg-slate-800 text-slate-300 hover:text-white'
+              }`}
+              title={
+                autoSpeak
+                  ? 'Alto-falante automático ligado (clique para silenciar)'
+                  : 'Alto-falante automático desligado (clique para ativar)'
+              }
+            >
+              {autoSpeak ? (
+                <Volume2 className="w-4 h-4" />
+              ) : (
+                <VolumeX className="w-4 h-4" />
+              )}
+              <span>{autoSpeak ? 'Voz ativa' : 'Mudo'}</span>
+            </button>
           </div>
-
-          {serverConfig && !serverConfig.configured && (
-            <div className="px-3.5 py-2.5 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-900 leading-relaxed">
-              <strong>Conecte sua API na Vercel:</strong> adicione{' '}
-              <code className="font-mono bg-amber-100 px-1 rounded">CUSTOM_AI_API_URL</code> +{' '}
-              <code className="font-mono bg-amber-100 px-1 rounded">CUSTOM_AI_API_KEY</code> (ou{' '}
-              <code className="font-mono bg-amber-100 px-1 rounded">AI_API_KEY</code>) nas{' '}
-              <em>Environment Variables</em> da Vercel. O microfone e o alto-falante já ficam abertos.
-            </div>
-          )}
 
           <div
             ref={scrollRef}
-            className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50"
+            className="flex-1 overflow-y-auto p-5 space-y-4 bg-slate-50"
           >
             {messages.map((msg) => {
               const isPlaying = playingMessageId === msg.id;
@@ -742,7 +807,7 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
                   }`}
                 >
                   <div
-                    className={`max-w-[88%] rounded-xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed whitespace-pre-wrap ${
+                    className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
                       msg.role === 'user'
                         ? 'bg-blue-700 text-white'
                         : 'bg-white border border-slate-200 text-slate-800'
@@ -756,21 +821,21 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
                       type="button"
                       disabled={isLoadingAudio}
                       onClick={() => void speakMessage(msg.id, msg.text)}
-                      className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:text-blue-700 bg-white border border-slate-200 rounded-md whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                      className="mt-1.5 inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-slate-600 hover:text-blue-700 bg-white border border-slate-200 rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                     >
                       {isLoadingAudio ? (
                         <>
-                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           <span>Carregando áudio...</span>
                         </>
                       ) : isPlaying ? (
                         <>
-                          <Square className="w-3 h-3 text-rose-600 fill-rose-600" />
+                          <Square className="w-3.5 h-3.5 text-rose-600 fill-rose-600" />
                           <span className="text-rose-700">Parar áudio</span>
                         </>
                       ) : (
                         <>
-                          <Volume2 className="w-3 h-3" />
+                          <Volume2 className="w-3.5 h-3.5" />
                           <span>Ouvir no alto-falante</span>
                         </>
                       )}
@@ -782,7 +847,7 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
 
             {(loading || transcribing) && (
               <div className="flex justify-start">
-                <div className="bg-white border border-slate-200 text-slate-600 rounded-xl px-3.5 py-2 text-xs flex items-center gap-2">
+                <div className="bg-white border border-slate-200 text-slate-600 rounded-xl px-4 py-2.5 text-xs flex items-center gap-2">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-700" />
                   <span>
                     {transcribing
@@ -795,7 +860,7 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
           </div>
 
           {audioNotice && (
-            <div className="px-3.5 py-2 bg-rose-50 border-t border-rose-200 text-[11px] text-rose-800 flex items-center justify-between gap-2">
+            <div className="px-4 py-2.5 bg-rose-50 border-t border-rose-200 text-xs text-rose-800 flex items-center justify-between gap-2">
               <span>{audioNotice}</span>
               <button
                 type="button"
@@ -807,30 +872,15 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
             </div>
           )}
 
-          {/* Quick prompts */}
-          <div className="px-3 py-2 bg-white border-t border-slate-100 flex items-center gap-1.5 overflow-x-auto">
-            {QUICK_PROMPTS.map((q) => (
-              <button
-                key={q}
-                type="button"
-                disabled={loading || transcribing || isRecording}
-                onClick={() => void sendMessage(q)}
-                className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-medium rounded-md whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-              >
-                {q}
-              </button>
-            ))}
-          </div>
-
           <form
             onSubmit={handleSubmit}
-            className="p-3 bg-white border-t border-slate-200 flex items-center gap-2"
+            className="p-4 bg-white border-t border-slate-200 flex items-center gap-2.5"
           >
             <button
               type="button"
               disabled={loading || transcribing}
               onClick={() => void startOrStopRecording()}
-              className={`p-2.5 rounded-lg transition-colors shrink-0 cursor-pointer ${
+              className={`p-3 rounded-xl transition-colors shrink-0 cursor-pointer ${
                 isRecording
                   ? 'bg-rose-600 hover:bg-rose-700 text-white'
                   : 'bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-50'
@@ -857,31 +907,23 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
               placeholder={
                 isRecording
                   ? 'Ouvindo você falar...'
-                  : 'Digite ou use o microfone...'
+                  : 'Digite sua pergunta ou toque no microfone...'
               }
-              className="flex-1 min-w-0 px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700 disabled:bg-slate-50"
+              className="flex-1 min-w-0 px-4 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-700 disabled:bg-slate-50"
             />
 
             <button
               type="submit"
               disabled={loading || transcribing || isRecording || !input.trim()}
-              className="p-2.5 bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 text-white rounded-lg transition-colors shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 text-white text-sm font-medium rounded-xl transition-colors shrink-0 cursor-pointer"
               aria-label="Enviar mensagem"
             >
               <Send className="w-4 h-4" />
+              <span className="hidden sm:inline">Enviar</span>
             </button>
           </form>
-        </div>
-      ) : (
-        <button
-          type="button"
-          onClick={() => setIsOpen(true)}
-          className="inline-flex items-center gap-2.5 px-4 py-3 bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium rounded-xl shadow-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-        >
-          <MessageSquare className="w-4 h-4 text-blue-400" />
-          <span>Assistente IA (Voz & Texto)</span>
-        </button>
-      )}
+        </section>
+      </div>
     </div>
   );
 };
