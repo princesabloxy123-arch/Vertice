@@ -1,0 +1,197 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User account profile, role, store metadata, and admin-released quotas.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "storeName": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 100 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "role": { "type": "string", "enum": ["buyer", "seller", "admin"] },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended"] },
+        "productQuota": { "type": "integer" },
+        "serviceQuota": { "type": "integer" },
+        "partnerStoreQuota": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "accountStatus", "productQuota", "serviceQuota", "partnerStoreQuota", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Catalog product listed by an authenticated seller with gallery images and origin GPS coordinates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "description": { "type": "string", "minLength": 4, "maxLength": 2000 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "price": { "type": "number" },
+        "stock": { "type": "integer" },
+        "images": { "type": "array" },
+        "videoUrl": { "type": "string", "maxLength": 400 },
+        "originCity": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "originLat": { "type": "number" },
+        "originLng": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sellerId", "sellerName", "storeName", "title", "description", "category", "price", "stock", "images", "originCity", "originLat", "originLng", "active", "createdAt", "updatedAt"]
+    },
+    "ServiceItem": {
+      "title": "ServiceItem",
+      "description": "Custom service built via the Service Builder with deliverables, SLA, and pricing model.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "description": { "type": "string", "minLength": 4, "maxLength": 2000 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "pricingType": { "type": "string", "enum": ["fixed", "hourly", "package"] },
+        "price": { "type": "number" },
+        "deliveryDays": { "type": "integer" },
+        "deliverables": { "type": "array" },
+        "videoUrl": { "type": "string", "maxLength": 400 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sellerId", "sellerName", "storeName", "title", "description", "category", "pricingType", "price", "deliveryDays", "deliverables", "active", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Purchase order supporting Credit Card, Pix, and Boleto with GPS coordinates and dispatch timestamps.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buyerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buyerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "buyerEmail": { "type": "string", "format": "email", "maxLength": 180 },
+        "sellerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "itemType": { "type": "string", "enum": ["product", "service"] },
+        "itemId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "quantity": { "type": "integer" },
+        "totalAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["credit_card", "pix", "boleto"] },
+        "paymentProvider": { "type": "string", "maxLength": 60 },
+        "paymentStatus": { "type": "string", "enum": ["pending", "paid", "failed"] },
+        "paymentCode": { "type": "string", "maxLength": 300 },
+        "deliveryStatus": { "type": "string", "enum": ["awaiting_dispatch", "preparing", "dispatched", "in_transit", "delivered"] },
+        "deliveryAddress": { "type": "string", "minLength": 4, "maxLength": 300 },
+        "originCity": { "type": "string", "maxLength": 100 },
+        "originLat": { "type": "number" },
+        "originLng": { "type": "number" },
+        "currentLat": { "type": "number" },
+        "currentLng": { "type": "number" },
+        "destinationLat": { "type": "number" },
+        "destinationLng": { "type": "number" },
+        "orderedAt": { "type": "string", "format": "date-time" },
+        "paidAt": { "type": "string", "maxLength": 60 },
+        "dispatchedAt": { "type": "string", "maxLength": 60 },
+        "deliveredAt": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "buyerId", "buyerName", "buyerEmail", "sellerId", "storeName", "itemType", "itemId", "itemTitle", "quantity", "totalAmount", "paymentMethod", "paymentProvider", "paymentStatus", "paymentCode", "deliveryStatus", "deliveryAddress", "originCity", "originLat", "originLng", "currentLat", "currentLng", "destinationLat", "destinationLng", "orderedAt", "updatedAt"]
+    },
+    "PartnerStore": {
+      "title": "PartnerStore",
+      "description": "Active external or internal partner online store featured inside the Partner Showcase tab.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "tagline": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "storeUrl": { "type": "string", "minLength": 8, "maxLength": 350 },
+        "featuredProductTitle": { "type": "string", "maxLength": 120 },
+        "featuredProductPrice": { "type": "number" },
+        "city": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "tagline", "category", "storeUrl", "city", "lat", "lng", "active", "createdAt", "updatedAt"]
+    },
+    "VideoLink": {
+      "title": "VideoLink",
+      "description": "Optional promotional or product demonstration video link managed in the admin/seller panel.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "videoUrl": { "type": "string", "minLength": 8, "maxLength": 400 },
+        "linkedType": { "type": "string", "enum": ["storefront", "product", "service"] },
+        "linkedId": { "type": "string", "maxLength": 128 },
+        "description": { "type": "string", "maxLength": 500 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "videoUrl", "linkedType", "active", "createdAt", "updatedAt"]
+    },
+    "PaymentConfig": {
+      "title": "PaymentConfig",
+      "description": "Public non-secret payment gateway connector configuration managed by admin.",
+      "type": "object",
+      "properties": {
+        "providerId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "enabled": { "type": "boolean" },
+        "mode": { "type": "string", "enum": ["sandbox", "production"] },
+        "enabledMethods": { "type": "array" },
+        "publicKey": { "type": "string", "maxLength": 200 },
+        "webhookUrl": { "type": "string", "maxLength": 300 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["providerId", "enabled", "mode", "enabledMethods", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Stores user profile, role, and admin-managed resource quotas."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Stores seller products with photo gallery URLs and GPS dispatch origin."
+    },
+    "/services/{serviceId}": {
+      "schema": { "$ref": "#/entities/ServiceItem" },
+      "description": "Stores custom services built in the Service Builder."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Stores customer orders with Credit Card / Pix / Boleto status and GPS route tracking."
+    },
+    "/partnerStores/{storeId}": {
+      "schema": { "$ref": "#/entities/PartnerStore" },
+      "description": "Stores active partner online stores showcased inside the storefront."
+    },
+    "/videoLinks/{videoId}": {
+      "schema": { "$ref": "#/entities/VideoLink" },
+      "description": "Stores optional video links for products, services, or storefront presentation."
+    },
+    "/paymentConfigs/{configId}": {
+      "schema": { "$ref": "#/entities/PaymentConfig" },
+      "description": "Stores non-secret payment gateway connector configurations."
+    }
+  }
+}

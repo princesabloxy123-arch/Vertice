@@ -1,0 +1,6 @@
+{
+  "name": "Vértice Commerce",
+  "description": "Plataforma completa de vendas com cadastro e login, construtor de serviços, pagamentos por Cartão, Pix e Boleto, rastreamento GPS em tempo real, gestão de cotas, vitrine de lojas parceiras e assistente virtual com IA.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
