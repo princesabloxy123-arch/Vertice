@@ -8,7 +8,23 @@ import { createApiApp } from './server-app.ts';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
+function resolvePort(): number {
+  const portFlagIndex = process.argv.indexOf('--port');
+  if (portFlagIndex !== -1) {
+    const cliPort = Number(process.argv[portFlagIndex + 1]);
+    if (Number.isFinite(cliPort) && cliPort > 0) {
+      return cliPort;
+    }
+  }
+  if (process.env.NODE_ENV !== 'production') {
+    const devPort = Number(process.env.DEV_PORT);
+    return Number.isFinite(devPort) && devPort > 0 ? devPort : 3000;
+  }
+  const envPort = Number(process.env.PORT);
+  return Number.isFinite(envPort) && envPort > 0 ? envPort : 3000;
+}
+
+const PORT = resolvePort();
 
 async function startServer() {
   const app = createApiApp();

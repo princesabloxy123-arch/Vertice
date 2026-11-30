@@ -166,63 +166,160 @@ function validateExternalHttpsUrl(rawUrl: string): URL | null {
   }
 }
 
+interface CustomAiEndpoint {
+  envVarName: string;
+  keyEnvVarName: string;
+  url: URL;
+  key: string;
+  model: string;
+  authHeader: string;
+  isOpenAiCompatible: boolean;
+}
+
 interface ResolvedAiConfig {
   configured: boolean;
   mode: 'gemini' | 'custom_api' | 'unconfigured';
   activeEnvVarName: string | null;
   geminiKey: string;
-  customUrl: URL | null;
-  customKey: string;
-  customModel: string;
-  customAuthHeader: string;
-  isOpenAiCompatible: boolean;
+  customEndpoints: CustomAiEndpoint[];
+  configuredEndpointVars: string[];
   invalidCustomUrl: boolean;
   missingCustomUrl: boolean;
 }
 
+function readFirstEnv(names: string[]): { name: string; value: string } | null {
+  for (const name of names) {
+    const val = (process.env[name] || '').trim();
+    if (val) {
+      return { name, value: val };
+    }
+  }
+  return null;
+}
+
 function resolveAiServerConfig(): ResolvedAiConfig {
-  const customUrlRaw = (process.env.CUSTOM_AI_API_URL || '').trim();
   const aiApiKey = (process.env.AI_API_KEY || '').trim();
   const geminiEnvKey = (process.env.GEMINI_API_KEY || '').trim();
-  const customApiKey = (process.env.CUSTOM_AI_API_KEY || '').trim();
+  const baseCustomApiKey = (process.env.CUSTOM_AI_API_KEY || '').trim();
   const openAiKey = (process.env.OPENAI_API_KEY || '').trim();
-  const customModelEnv = (process.env.CUSTOM_AI_MODEL || '').trim();
-  const customAuthHeader = (process.env.CUSTOM_AI_AUTH_HEADER || 'authorization').trim().toLowerCase();
+  const baseCustomModel = (process.env.CUSTOM_AI_MODEL || '').trim();
+  const baseAuthHeader = (process.env.CUSTOM_AI_AUTH_HEADER || 'authorization').trim().toLowerCase();
 
   const geminiKey = (aiApiKey.startsWith('AIza') ? aiApiKey : '') || geminiEnvKey;
+  const fallbackToken = baseCustomApiKey || aiApiKey || openAiKey || geminiEnvKey;
+  const fallbackKeyName = baseCustomApiKey
+    ? 'CUSTOM_AI_API_KEY'
+    : aiApiKey
+      ? 'AI_API_KEY'
+      : openAiKey
+        ? 'OPENAI_API_KEY'
+        : 'GEMINI_API_KEY';
 
-  if (customUrlRaw) {
-    const validatedUrl = validateExternalHttpsUrl(customUrlRaw);
-    const token = customApiKey || aiApiKey || openAiKey || geminiEnvKey;
+  const customEndpoints: CustomAiEndpoint[] = [];
+  const invalidUrlVars: string[] = [];
+  const missingKeyVars: string[] = [];
+  let hasAnySlotKey = Boolean(baseCustomApiKey);
+
+  const slots: Array<number | null> = [null, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+  for (const slot of slots) {
+    const urlNames =
+      slot === null
+        ? ['CUSTOM_AI_API_URL']
+        : [`CUSTOM_AI_API_URL_${slot}`, `CUSTOM_AI_API_URL${slot}`];
+    const keyNames =
+      slot === null
+        ? ['CUSTOM_AI_API_KEY']
+        : [`CUSTOM_AI_API_KEY_${slot}`, `CUSTOM_AI_API_KEY${slot}`];
+    const modelNames =
+      slot === null
+        ? ['CUSTOM_AI_MODEL']
+        : [`CUSTOM_AI_MODEL_${slot}`, `CUSTOM_AI_MODEL${slot}`];
+    const authNames =
+      slot === null
+        ? ['CUSTOM_AI_AUTH_HEADER']
+        : [`CUSTOM_AI_AUTH_HEADER_${slot}`, `CUSTOM_AI_AUTH_HEADER${slot}`];
+
+    const slotKeyFound = slot === null ? null : readFirstEnv(keyNames);
+    if (slotKeyFound) hasAnySlotKey = true;
+
+    const urlFound = readFirstEnv(urlNames);
+    if (!urlFound) continue;
+
+    const validatedUrl = validateExternalHttpsUrl(urlFound.value);
     if (!validatedUrl) {
-      return {
-        configured: false,
-        mode: 'unconfigured',
-        activeEnvVarName: 'CUSTOM_AI_API_URL (URL inválida)',
-        geminiKey,
-        customUrl: null,
-        customKey: '',
-        customModel: customModelEnv,
-        customAuthHeader,
-        isOpenAiCompatible: false,
-        invalidCustomUrl: true,
-        missingCustomUrl: false,
-      };
+      invalidUrlVars.push(urlFound.name);
+      continue;
     }
+
     if (validatedUrl.pathname === '/v1' || validatedUrl.pathname === '/v1/') {
       validatedUrl.pathname = '/v1/chat/completions';
     }
+
     const isOpenAiUrl = validatedUrl.hostname.includes('openai.com');
-    return {
-      configured: Boolean(token),
-      mode: token ? 'custom_api' : 'unconfigured',
-      activeEnvVarName: customApiKey ? 'CUSTOM_AI_API_URL + CUSTOM_AI_API_KEY' : 'CUSTOM_AI_API_URL + AI_API_KEY',
-      geminiKey,
-      customUrl: validatedUrl,
-      customKey: token,
-      customModel: customModelEnv || (isOpenAiUrl ? 'gpt-4o-mini' : ''),
-      customAuthHeader,
+    const resolvedKey = slotKeyFound?.value || fallbackToken;
+    const resolvedKeyName = slotKeyFound?.name || fallbackKeyName;
+
+    if (!resolvedKey) {
+      missingKeyVars.push(urlFound.name);
+      continue;
+    }
+
+    const modelFound = readFirstEnv(modelNames);
+    const authFound = readFirstEnv(authNames);
+    const resolvedModel = modelFound?.value || baseCustomModel || (isOpenAiUrl ? 'gpt-4o-mini' : '');
+    const resolvedAuthHeader = (authFound?.value || baseAuthHeader || 'authorization').toLowerCase();
+
+    customEndpoints.push({
+      envVarName: urlFound.name,
+      keyEnvVarName: resolvedKeyName,
+      url: validatedUrl,
+      key: resolvedKey,
+      model: resolvedModel,
+      authHeader: resolvedAuthHeader,
       isOpenAiCompatible: isOpenAiUrl,
+    });
+  }
+
+  if (customEndpoints.length > 0) {
+    const first = customEndpoints[0];
+    const configuredEndpointVars = customEndpoints.map((ep) => ep.envVarName);
+    return {
+      configured: true,
+      mode: 'custom_api',
+      activeEnvVarName:
+        customEndpoints.length === 1
+          ? `${first.envVarName} + ${first.keyEnvVarName}`
+          : `${customEndpoints.length} APIs (${configuredEndpointVars.join(', ')})`,
+      geminiKey,
+      customEndpoints,
+      configuredEndpointVars,
+      invalidCustomUrl: false,
+      missingCustomUrl: false,
+    };
+  }
+
+  if (invalidUrlVars.length > 0) {
+    return {
+      configured: false,
+      mode: 'unconfigured',
+      activeEnvVarName: `${invalidUrlVars[0]} (URL inválida)`,
+      geminiKey,
+      customEndpoints: [],
+      configuredEndpointVars: [],
+      invalidCustomUrl: true,
+      missingCustomUrl: false,
+    };
+  }
+
+  if (missingKeyVars.length > 0) {
+    return {
+      configured: false,
+      mode: 'unconfigured',
+      activeEnvVarName: `${missingKeyVars[0]} (falta CUSTOM_AI_API_KEY)`,
+      geminiKey,
+      customEndpoints: [],
+      configuredEndpointVars: [],
       invalidCustomUrl: false,
       missingCustomUrl: false,
     };
@@ -230,32 +327,39 @@ function resolveAiServerConfig(): ResolvedAiConfig {
 
   if (aiApiKey.startsWith('sk-') || (!geminiKey && openAiKey)) {
     const token = aiApiKey.startsWith('sk-') ? aiApiKey : openAiKey;
+    const varName = aiApiKey.startsWith('sk-') ? 'AI_API_KEY' : 'OPENAI_API_KEY';
     return {
       configured: Boolean(token),
       mode: 'custom_api',
-      activeEnvVarName: aiApiKey.startsWith('sk-') ? 'AI_API_KEY' : 'OPENAI_API_KEY',
+      activeEnvVarName: varName,
       geminiKey,
-      customUrl: new URL('https://api.openai.com/v1/chat/completions'),
-      customKey: token,
-      customModel: customModelEnv || 'gpt-4o-mini',
-      customAuthHeader: 'authorization',
-      isOpenAiCompatible: true,
+      customEndpoints: [
+        {
+          envVarName: varName,
+          keyEnvVarName: varName,
+          url: new URL('https://api.openai.com/v1/chat/completions'),
+          key: token,
+          model: baseCustomModel || 'gpt-4o-mini',
+          authHeader: 'authorization',
+          isOpenAiCompatible: true,
+        },
+      ],
+      configuredEndpointVars: [varName],
       invalidCustomUrl: false,
       missingCustomUrl: false,
     };
   }
 
-  if (customApiKey || (aiApiKey && !aiApiKey.startsWith('AIza'))) {
+  if (hasAnySlotKey || (aiApiKey && !aiApiKey.startsWith('AIza'))) {
     return {
       configured: false,
       mode: 'unconfigured',
-      activeEnvVarName: customApiKey ? 'CUSTOM_AI_API_KEY (falta CUSTOM_AI_API_URL)' : 'AI_API_KEY (falta CUSTOM_AI_API_URL)',
+      activeEnvVarName: hasAnySlotKey
+        ? 'CUSTOM_AI_API_KEY (falta CUSTOM_AI_API_URL ou CUSTOM_AI_API_URL_1..10)'
+        : 'AI_API_KEY (falta CUSTOM_AI_API_URL)',
       geminiKey,
-      customUrl: null,
-      customKey: '',
-      customModel: customModelEnv,
-      customAuthHeader,
-      isOpenAiCompatible: false,
+      customEndpoints: [],
+      configuredEndpointVars: [],
       invalidCustomUrl: false,
       missingCustomUrl: true,
     };
@@ -267,11 +371,8 @@ function resolveAiServerConfig(): ResolvedAiConfig {
       mode: 'gemini',
       activeEnvVarName: aiApiKey.startsWith('AIza') ? 'AI_API_KEY' : 'GEMINI_API_KEY',
       geminiKey,
-      customUrl: null,
-      customKey: '',
-      customModel: 'gemini-4-hydrogen',
-      customAuthHeader: 'authorization',
-      isOpenAiCompatible: false,
+      customEndpoints: [],
+      configuredEndpointVars: [],
       invalidCustomUrl: false,
       missingCustomUrl: false,
     };
@@ -282,11 +383,8 @@ function resolveAiServerConfig(): ResolvedAiConfig {
     mode: 'unconfigured',
     activeEnvVarName: null,
     geminiKey: '',
-    customUrl: null,
-    customKey: '',
-    customModel: '',
-    customAuthHeader: 'authorization',
-    isOpenAiCompatible: false,
+    customEndpoints: [],
+    configuredEndpointVars: [],
     invalidCustomUrl: false,
     missingCustomUrl: false,
   };
@@ -320,9 +418,15 @@ function resolveAudioServerConfig(): ResolvedAudioConfig {
   const customSttRaw = (process.env.CUSTOM_STT_API_URL || '').trim();
   const customTtsRaw = (process.env.CUSTOM_TTS_API_URL || '').trim();
   const aiApiKey = (process.env.AI_API_KEY || '').trim();
-  const customApiKey = (process.env.CUSTOM_AI_API_KEY || '').trim();
+  const customApiKey =
+    (process.env.CUSTOM_AI_API_KEY || '').trim() ||
+    (process.env.CUSTOM_AI_API_KEY_1 || '').trim() ||
+    (process.env.CUSTOM_AI_API_KEY1 || '').trim();
   const openAiKey = (process.env.OPENAI_API_KEY || '').trim();
-  const customAiUrlRaw = (process.env.CUSTOM_AI_API_URL || '').trim();
+  const customAiUrlRaw =
+    (process.env.CUSTOM_AI_API_URL || '').trim() ||
+    (process.env.CUSTOM_AI_API_URL_1 || '').trim() ||
+    (process.env.CUSTOM_AI_API_URL1 || '').trim();
 
   const token = customApiKey || aiApiKey || openAiKey;
   const sttModel = (process.env.CUSTOM_STT_MODEL || 'whisper-1').trim();
@@ -385,6 +489,7 @@ export function createApiApp(options?: { attachApiNotFoundHandler?: boolean }): 
       ok: true,
       aiConfigured: aiCfg.configured,
       aiMode: aiCfg.mode,
+      configuredEndpointsCount: aiCfg.customEndpoints.length,
       timestamp: new Date().toISOString(),
     });
   });
@@ -396,6 +501,8 @@ export function createApiApp(options?: { attachApiNotFoundHandler?: boolean }): 
       configured: aiCfg.configured,
       mode: aiCfg.mode,
       activeEnvVarName: aiCfg.activeEnvVarName,
+      configuredEndpointsCount: aiCfg.customEndpoints.length,
+      configuredEndpointVars: aiCfg.configuredEndpointVars,
       invalidCustomUrl: aiCfg.invalidCustomUrl,
       missingCustomUrl: aiCfg.missingCustomUrl,
       sttProvider: audioCfg.sttProvider,
@@ -404,8 +511,11 @@ export function createApiApp(options?: { attachApiNotFoundHandler?: boolean }): 
       voiceOutputAvailable: true,
       expectedEnvVars: [
         'CUSTOM_AI_API_URL',
+        'CUSTOM_AI_API_URL_1 .. CUSTOM_AI_API_URL_10',
         'CUSTOM_AI_API_KEY',
+        'CUSTOM_AI_API_KEY_1 .. CUSTOM_AI_API_KEY_10',
         'CUSTOM_AI_MODEL',
+        'CUSTOM_AI_MODEL_1 .. CUSTOM_AI_MODEL_10',
         'AI_API_KEY',
         'CUSTOM_STT_API_URL',
         'CUSTOM_TTS_API_URL',
@@ -539,24 +649,12 @@ export function createApiApp(options?: { attachApiNotFoundHandler?: boolean }): 
       .join('\n');
 
     try {
-      if (aiCfg.mode === 'custom_api' && aiCfg.customUrl) {
+      if (aiCfg.mode === 'custom_api' && aiCfg.customEndpoints.length > 0) {
         const reqHost = (req.get('x-forwarded-host') || req.get('host') || '')
           .split(',')[0]
           .trim()
           .toLowerCase()
           .split(':')[0];
-        const safeTargetDisplay = `${aiCfg.customUrl.origin}${aiCfg.customUrl.pathname}`;
-
-        if (reqHost && aiCfg.customUrl.hostname.toLowerCase() === reqHost) {
-          return res.status(400).json({
-            error: `A variável CUSTOM_AI_API_URL está apontando para o próprio site (${reqHost}), em vez do servidor da sua API de IA. Na Vercel, coloque em CUSTOM_AI_API_URL o endpoint externo do provedor que gerou sua chave (ex.: https://api.provedor.com/v1/chat/completions).`,
-          });
-        }
-
-        const authHeaders: Record<string, string> =
-          aiCfg.customAuthHeader === 'x-api-key'
-            ? { 'x-api-key': aiCfg.customKey }
-            : { Authorization: `Bearer ${aiCfg.customKey}` };
 
         const historyMessages = history.map((h: { role: 'user' | 'model'; text: string }) => ({
           role: h.role === 'model' ? 'assistant' : 'user',
@@ -578,131 +676,6 @@ export function createApiApp(options?: { attachApiNotFoundHandler?: boolean }): 
           .filter(Boolean)
           .join('\n\n');
 
-        const openAiPayload = JSON.stringify({
-          ...(aiCfg.customModel ? { model: aiCfg.customModel } : {}),
-          messages: [
-            { role: 'system', content: systemInstruction },
-            ...historyMessages,
-            { role: 'user', content: rawMessage },
-          ],
-          temperature: 0.6,
-        });
-
-        const promptPayloadWithMeta = JSON.stringify({
-          ...(aiCfg.customModel ? { model: aiCfg.customModel } : {}),
-          prompt: fullPromptText,
-          system: systemInstruction,
-          temperature: 0.6,
-        });
-
-        const minimalPromptPayload = JSON.stringify({
-          ...(aiCfg.customModel ? { model: aiCfg.customModel } : {}),
-          prompt: fullPromptText,
-        });
-
-        const sendCustomPost = async (url: string, body: string) =>
-          fetch(url, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...authHeaders,
-            },
-            body,
-            signal: AbortSignal.timeout(25000),
-          });
-
-        let targetUrl = aiCfg.customUrl.toString();
-        let externalRes = await sendCustomPost(targetUrl, openAiPayload);
-
-        // If the user entered only the provider root domain (e.g. https://api.provedor.com) and got 405, retry /v1/chat/completions on the same origin (only if retry doesn't return an HTML SPA page)
-        if (
-          externalRes.status === 405 &&
-          (aiCfg.customUrl.pathname === '/' || aiCfg.customUrl.pathname === '')
-        ) {
-          const fallbackUrl = new URL('/v1/chat/completions', aiCfg.customUrl.origin).toString();
-          const retryRes = await sendCustomPost(fallbackUrl, openAiPayload);
-          const retryType = (retryRes.headers.get('content-type') || '').toLowerCase();
-          if (retryRes.status !== 405 && retryRes.status !== 404 && !retryType.includes('text/html')) {
-            externalRes = retryRes;
-            targetUrl = fallbackUrl;
-          }
-        }
-
-        let rawBody = await externalRes.text();
-
-        // If the custom API expects a `prompt` field instead of OpenAI `messages` (e.g. PROMPT_REQUIRED), retry with prompt payload
-        if (
-          !externalRes.ok &&
-          (externalRes.status === 400 || externalRes.status === 422) &&
-          /prompt/i.test(rawBody)
-        ) {
-          const promptRes = await sendCustomPost(targetUrl, promptPayloadWithMeta);
-          const promptBody = await promptRes.text();
-          if (promptRes.ok || (promptRes.status !== 400 && promptRes.status !== 422)) {
-            externalRes = promptRes;
-            rawBody = promptBody;
-          } else {
-            const minRes = await sendCustomPost(targetUrl, minimalPromptPayload);
-            externalRes = minRes;
-            rawBody = await minRes.text();
-          }
-        }
-
-        const trimmedBody = rawBody.trim();
-        const lowerBody = trimmedBody.toLowerCase();
-        const contentType = (externalRes.headers.get('content-type') || '').toLowerCase();
-        const looksHtml =
-          contentType.includes('text/html') ||
-          lowerBody.startsWith('<!doctype') ||
-          lowerBody.startsWith('<html');
-
-        if (looksHtml) {
-          return res.status(502).json({
-            error: `O endereço configurado em CUSTOM_AI_API_URL (${safeTargetDisplay}) retornou uma página HTML em vez de JSON. Esse endereço é uma página web comum, não a rota de API de chat do seu provedor.`,
-          });
-        }
-
-        let payload: any = null;
-        let parsedAsJson = false;
-        try {
-          payload = trimmedBody ? JSON.parse(trimmedBody) : {};
-          parsedAsJson = true;
-        } catch {
-          if (externalRes.status === 405) {
-            return res.status(405).json({
-              error: `Erro HTTP 405 em CUSTOM_AI_API_URL (${safeTargetDisplay}): essa URL não aceita POST. Coloque o endereço completo da API de IA do seu provedor (ex: https://api.provedor.com/v1/chat/completions), e não a página principal de um site.`,
-            });
-          }
-          if (externalRes.ok && trimmedBody) {
-            return res.json({
-              reply: trimmedBody,
-              model: aiCfg.customModel || 'custom-api',
-              mode: 'custom_api',
-            });
-          }
-          return res.status(502).json({
-            error: `A API de IA configurada (${safeTargetDisplay}) retornou uma resposta fora do formato JSON.`,
-          });
-        }
-
-        if (!externalRes.ok) {
-          if (externalRes.status === 405) {
-            return res.status(405).json({
-              error: `Erro HTTP 405 em CUSTOM_AI_API_URL (${safeTargetDisplay}): método POST não aceito nessa rota. Verifique se você colocou a URL completa do endpoint de chat do seu provedor (ex: https://.../v1/chat/completions) e não o endereço do seu próprio site.`,
-            });
-          }
-          const errMsg =
-            (parsedAsJson &&
-              (payload?.error?.message ||
-                (typeof payload?.error === 'string' ? payload.error : '') ||
-                (typeof payload?.message === 'string' ? payload.message : '') ||
-                (typeof payload?.code === 'string' ? payload.code : ''))) ||
-            `HTTP ${externalRes.status}`;
-          return res.status(externalRes.status >= 400 ? externalRes.status : 502).json({
-            error: `Erro na API de IA configurada (${aiCfg.activeEnvVarName}): ${errMsg}`,
-          });
-        }
-
         const firstString = (...candidates: unknown[]): string => {
           for (const candidate of candidates) {
             if (typeof candidate === 'string' && candidate.trim()) {
@@ -712,40 +685,265 @@ export function createApiApp(options?: { attachApiNotFoundHandler?: boolean }): 
           return '';
         };
 
-        const customReply = firstString(
-          payload,
-          payload?.choices?.[0]?.message?.content,
-          payload?.choices?.[0]?.text,
-          payload?.candidates?.[0]?.content?.parts?.[0]?.text,
-          payload?.reply,
-          payload?.response,
-          payload?.answer,
-          payload?.output,
-          payload?.result,
-          payload?.text,
-          payload?.content,
-          payload?.generated_text,
-          payload?.completion,
-          payload?.message,
-          payload?.data,
-          payload?.data?.reply,
-          payload?.data?.response,
-          payload?.data?.answer,
-          payload?.data?.output,
-          payload?.data?.result,
-          payload?.data?.text,
-          payload?.data?.content,
-          payload?.data?.message
-        );
+        const runEndpointAttempt = async (
+          endpoint: CustomAiEndpoint
+        ): Promise<
+          | { ok: true; reply: string; model: string; endpointVar: string }
+          | { ok: false; status: number; error: string }
+        > => {
+          const safeTargetDisplay = `${endpoint.url.origin}${endpoint.url.pathname}`;
 
-        if (!customReply) {
-          return res.status(502).json({ error: 'A API de IA externa retornou uma resposta vazia.' });
+          if (reqHost && endpoint.url.hostname.toLowerCase() === reqHost) {
+            return {
+              ok: false,
+              status: 400,
+              error: `A variável ${endpoint.envVarName} está apontando para o próprio site (${reqHost}), em vez do servidor da sua API de IA.`,
+            };
+          }
+
+          const authHeaders: Record<string, string> =
+            endpoint.authHeader === 'x-api-key'
+              ? { 'x-api-key': endpoint.key }
+              : { Authorization: `Bearer ${endpoint.key}` };
+
+          const openAiPayload = JSON.stringify({
+            ...(endpoint.model ? { model: endpoint.model } : {}),
+            messages: [
+              { role: 'system', content: systemInstruction },
+              ...historyMessages,
+              { role: 'user', content: rawMessage },
+            ],
+            temperature: 0.6,
+          });
+
+          const promptPayloadWithMeta = JSON.stringify({
+            ...(endpoint.model ? { model: endpoint.model } : {}),
+            prompt: fullPromptText,
+            system: systemInstruction,
+            temperature: 0.6,
+          });
+
+          const minimalPromptPayload = JSON.stringify({
+            ...(endpoint.model ? { model: endpoint.model } : {}),
+            prompt: fullPromptText,
+          });
+
+          const barePromptPayload = JSON.stringify({
+            prompt: fullPromptText,
+          });
+
+          const sendCustomPost = async (url: string, body: string) =>
+            fetch(url, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...authHeaders,
+              },
+              body,
+              signal: AbortSignal.timeout(25000),
+            });
+
+          try {
+            let targetUrl = endpoint.url.toString();
+            let externalRes = await sendCustomPost(targetUrl, openAiPayload);
+
+            // If the user entered only the provider root domain (e.g. https://api.provedor.com) and got 405, retry /v1/chat/completions on the same origin (only if retry doesn't return an HTML SPA page)
+            if (
+              externalRes.status === 405 &&
+              (endpoint.url.pathname === '/' || endpoint.url.pathname === '')
+            ) {
+              const fallbackUrl = new URL('/v1/chat/completions', endpoint.url.origin).toString();
+              const retryRes = await sendCustomPost(fallbackUrl, openAiPayload);
+              const retryType = (retryRes.headers.get('content-type') || '').toLowerCase();
+              if (retryRes.status !== 405 && retryRes.status !== 404 && !retryType.includes('text/html')) {
+                externalRes = retryRes;
+                targetUrl = fallbackUrl;
+              }
+            }
+
+            let rawBody = await externalRes.text();
+
+            // If the custom API expects a `prompt` field instead of OpenAI `messages` (e.g. PROMPT_REQUIRED), retry with prompt payload
+            if (
+              !externalRes.ok &&
+              (externalRes.status === 400 || externalRes.status === 422) &&
+              /prompt/i.test(rawBody)
+            ) {
+              const promptRes = await sendCustomPost(targetUrl, promptPayloadWithMeta);
+              const promptBody = await promptRes.text();
+              externalRes = promptRes;
+              rawBody = promptBody;
+
+              if (!externalRes.ok && (externalRes.status === 400 || externalRes.status === 422 || externalRes.status >= 500)) {
+                const minRes = await sendCustomPost(targetUrl, minimalPromptPayload);
+                externalRes = minRes;
+                rawBody = await minRes.text();
+              }
+
+              // If a custom gateway still fails with 5xx/upstream error while `model` was sent, retry once with bare `{ prompt }`
+              if (!externalRes.ok && endpoint.model && (externalRes.status >= 500 || /AI_UPSTREAM_ERROR/i.test(rawBody))) {
+                const bareRes = await sendCustomPost(targetUrl, barePromptPayload);
+                externalRes = bareRes;
+                rawBody = await bareRes.text();
+              }
+            }
+
+            const trimmedBody = rawBody.trim();
+            const lowerBody = trimmedBody.toLowerCase();
+            const contentType = (externalRes.headers.get('content-type') || '').toLowerCase();
+            const looksHtml =
+              contentType.includes('text/html') ||
+              lowerBody.startsWith('<!doctype') ||
+              lowerBody.startsWith('<html');
+
+            if (looksHtml) {
+              return {
+                ok: false,
+                status: 502,
+                error: `O endereço configurado em ${endpoint.envVarName} (${safeTargetDisplay}) retornou uma página HTML em vez de JSON.`,
+              };
+            }
+
+            let payload: any = null;
+            let parsedAsJson = false;
+            try {
+              payload = trimmedBody ? JSON.parse(trimmedBody) : {};
+              parsedAsJson = true;
+            } catch {
+              if (externalRes.status === 405) {
+                return {
+                  ok: false,
+                  status: 405,
+                  error: `Erro HTTP 405 em ${endpoint.envVarName} (${safeTargetDisplay}): essa URL não aceita POST.`,
+                };
+              }
+              if (externalRes.ok && trimmedBody) {
+                return {
+                  ok: true,
+                  reply: trimmedBody,
+                  model: endpoint.model || 'custom-api',
+                  endpointVar: endpoint.envVarName,
+                };
+              }
+              return {
+                ok: false,
+                status: 502,
+                error: `A API em ${endpoint.envVarName} (${safeTargetDisplay}) retornou uma resposta fora do formato JSON.`,
+              };
+            }
+
+            if (!externalRes.ok) {
+              if (externalRes.status === 405) {
+                return {
+                  ok: false,
+                  status: 405,
+                  error: `Erro HTTP 405 em ${endpoint.envVarName} (${safeTargetDisplay}): método POST não aceito nessa rota.`,
+                };
+              }
+              const detailParts = parsedAsJson
+                ? [
+                    payload?.error?.message,
+                    typeof payload?.error === 'string' ? payload.error : '',
+                    typeof payload?.message === 'string' ? payload.message : '',
+                    typeof payload?.detail === 'string' ? payload.detail : '',
+                    typeof payload?.details === 'string' ? payload.details : '',
+                    typeof payload?.reason === 'string' ? payload.reason : '',
+                    typeof payload?.hint === 'string' ? payload.hint : '',
+                    typeof payload?.upstream_error === 'string' ? payload.upstream_error : '',
+                    typeof payload?.upstreamError === 'string' ? payload.upstreamError : '',
+                    typeof payload?.code === 'string' ? payload.code : '',
+                  ]
+                    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+                    .filter((v, i, arr) => arr.indexOf(v) === i)
+                : [];
+
+              const errMsg = detailParts.join(' · ') || `HTTP ${externalRes.status}`;
+
+              if (/AI_UPSTREAM_ERROR/i.test(errMsg)) {
+                return {
+                  ok: false,
+                  status: externalRes.status >= 400 ? externalRes.status : 502,
+                  error: `${endpoint.envVarName} (${safeTargetDisplay}) conectou e aceitou a chave, mas retornou ${errMsg} (HTTP ${externalRes.status}).`,
+                };
+              }
+
+              return {
+                ok: false,
+                status: externalRes.status >= 400 ? externalRes.status : 502,
+                error: `Erro em ${endpoint.envVarName} + ${endpoint.keyEnvVarName}: ${errMsg}`,
+              };
+            }
+
+            const customReply = firstString(
+              payload,
+              payload?.choices?.[0]?.message?.content,
+              payload?.choices?.[0]?.text,
+              payload?.candidates?.[0]?.content?.parts?.[0]?.text,
+              payload?.reply,
+              payload?.response,
+              payload?.answer,
+              payload?.output,
+              payload?.result,
+              payload?.text,
+              payload?.content,
+              payload?.generated_text,
+              payload?.completion,
+              payload?.message,
+              payload?.data,
+              payload?.data?.reply,
+              payload?.data?.response,
+              payload?.data?.answer,
+              payload?.data?.output,
+              payload?.data?.result,
+              payload?.data?.text,
+              payload?.data?.content,
+              payload?.data?.message
+            );
+
+            if (!customReply) {
+              return {
+                ok: false,
+                status: 502,
+                error: `A API em ${endpoint.envVarName} retornou uma resposta vazia.`,
+              };
+            }
+
+            return {
+              ok: true,
+              reply: customReply,
+              model: endpoint.model || 'custom-api',
+              endpointVar: endpoint.envVarName,
+            };
+          } catch (attemptErr: unknown) {
+            const msg = attemptErr instanceof Error ? attemptErr.message : String(attemptErr);
+            return {
+              ok: false,
+              status: 502,
+              error: `Falha ao conectar em ${endpoint.envVarName}: ${msg}`,
+            };
+          }
+        };
+
+        const failedAttempts: Array<{ status: number; error: string }> = [];
+        for (const endpoint of aiCfg.customEndpoints) {
+          const attempt = await runEndpointAttempt(endpoint);
+          if (attempt.ok) {
+            return res.json({
+              reply: attempt.reply,
+              model: attempt.model,
+              mode: 'custom_api',
+              endpointVar: attempt.endpointVar,
+            });
+          }
+          failedAttempts.push({ status: attempt.status, error: attempt.error });
         }
 
-        return res.json({
-          reply: customReply,
-          model: aiCfg.customModel || 'custom-api',
-          mode: 'custom_api',
+        const lastFailure = failedAttempts[failedAttempts.length - 1];
+        if (failedAttempts.length === 1) {
+          return res.status(lastFailure.status).json({ error: lastFailure.error });
+        }
+        return res.status(lastFailure?.status || 502).json({
+          error: `Todas as ${failedAttempts.length} rotas configuradas falharam (${failedAttempts.map((f) => f.error).join(' | ')})`,
         });
       }
 

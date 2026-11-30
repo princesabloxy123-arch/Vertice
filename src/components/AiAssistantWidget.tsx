@@ -24,6 +24,8 @@ interface AssistantServerConfig {
   configured: boolean;
   mode: 'gemini' | 'custom_api' | 'unconfigured';
   activeEnvVarName: string | null;
+  configuredEndpointsCount?: number;
+  configuredEndpointVars?: string[];
   invalidCustomUrl?: boolean;
   missingCustomUrl?: boolean;
   sttProvider: 'custom_api' | 'browser_open';
@@ -715,14 +717,21 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
                 <strong>Endereço direto:</strong>{' '}
                 <span className="font-mono-num text-slate-800">/assistente</span>
               </p>
+              {serverConfig && (serverConfig.configuredEndpointsCount ?? 0) > 1 && (
+                <p>
+                  <strong>Rotas ativas (failover):</strong>{' '}
+                  {serverConfig.configuredEndpointsCount} de 1 a 10
+                </p>
+              )}
             </div>
 
             {serverConfig && !serverConfig.configured && (
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 leading-relaxed">
                 <strong>Variáveis na Vercel:</strong> configure{' '}
-                <code className="font-mono bg-amber-100 px-1 rounded">CUSTOM_AI_API_URL</code> +{' '}
-                <code className="font-mono bg-amber-100 px-1 rounded">CUSTOM_AI_API_KEY</code> (ou{' '}
-                <code className="font-mono bg-amber-100 px-1 rounded">AI_API_KEY</code>).
+                <code className="font-mono bg-amber-100 px-1 rounded">CUSTOM_AI_API_URL</code> (ou{' '}
+                <code className="font-mono bg-amber-100 px-1 rounded">CUSTOM_AI_API_URL_1</code> até{' '}
+                <code className="font-mono bg-amber-100 px-1 rounded">CUSTOM_AI_API_URL_10</code>) +{' '}
+                <code className="font-mono bg-amber-100 px-1 rounded">CUSTOM_AI_API_KEY</code>.
               </div>
             )}
           </div>
