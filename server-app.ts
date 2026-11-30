@@ -128,6 +128,8 @@ function isPrivateOrLocalHostname(hostname: string): boolean {
     host === 'localhost' ||
     host === '0.0.0.0' ||
     host === '::1' ||
+    host === '0:0:0:0:0:0:0:1' ||
+    host.startsWith('::ffff:') ||
     host.endsWith('.local') ||
     host.endsWith('.internal')
   ) {
@@ -538,91 +540,203 @@ export function createApiApp(options?: { attachApiNotFoundHandler?: boolean }): 
 
     try {
       if (aiCfg.mode === 'custom_api' && aiCfg.customUrl) {
+        const reqHost = (req.get('x-forwarded-host') || req.get('host') || '')
+          .split(',')[0]
+          .trim()
+          .toLowerCase()
+          .split(':')[0];
+        const safeTargetDisplay = `${aiCfg.customUrl.origin}${aiCfg.customUrl.pathname}`;
+
+        if (reqHost && aiCfg.customUrl.hostname.toLowerCase() === reqHost) {
+          return res.status(400).json({
+            error: `A variável CUSTOM_AI_API_URL está apontando para o próprio site (${reqHost}), em vez do servidor da sua API de IA. Na Vercel, coloque em CUSTOM_AI_API_URL o endpoint externo do provedor que gerou sua chave (ex.: https://api.provedor.com/v1/chat/completions).`,
+          });
+        }
+
         const authHeaders: Record<string, string> =
           aiCfg.customAuthHeader === 'x-api-key'
             ? { 'x-api-key': aiCfg.customKey }
             : { Authorization: `Bearer ${aiCfg.customKey}` };
 
-        const requestPayload = JSON.stringify({
+        const historyMessages = history.map((h: { role: 'user' | 'model'; text: string }) => ({
+          role: h.role === 'model' ? 'assistant' : 'user',
+          content: h.text,
+        }));
+
+        const recentPromptHistory = history
+          .slice(-6)
+          .map((h: { role: 'user' | 'model'; text: string }) =>
+            `${h.role === 'model' ? 'Assistente' : 'Cliente'}: ${h.text}`
+          )
+          .join('\n');
+
+        const fullPromptText = [
+          systemInstruction,
+          recentPromptHistory ? `Histórico recente da conversa:\n${recentPromptHistory}` : '',
+          `Cliente: ${rawMessage}\nAssistente:`,
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+        const openAiPayload = JSON.stringify({
           ...(aiCfg.customModel ? { model: aiCfg.customModel } : {}),
           messages: [
             { role: 'system', content: systemInstruction },
-            ...history.map((h: { role: 'user' | 'model'; text: string }) => ({
-              role: h.role === 'model' ? 'assistant' : 'user',
-              content: h.text,
-            })),
+            ...historyMessages,
             { role: 'user', content: rawMessage },
           ],
           temperature: 0.6,
         });
 
-        let targetUrl = aiCfg.customUrl.toString();
-        let externalRes = await fetch(targetUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...authHeaders,
-          },
-          body: requestPayload,
-          signal: AbortSignal.timeout(25000),
+        const promptPayloadWithMeta = JSON.stringify({
+          ...(aiCfg.customModel ? { model: aiCfg.customModel } : {}),
+          prompt: fullPromptText,
+          system: systemInstruction,
+          temperature: 0.6,
         });
 
-        // If the user entered only the provider root domain (e.g. https://api.provedor.com) and got 405, retry /v1/chat/completions on the same origin
-        if (
-          externalRes.status === 405 &&
-          (aiCfg.customUrl.pathname === '/' || aiCfg.customUrl.pathname === '')
-        ) {
-          const fallbackUrl = new URL('/v1/chat/completions', aiCfg.customUrl.origin).toString();
-          const retryRes = await fetch(fallbackUrl, {
+        const minimalPromptPayload = JSON.stringify({
+          ...(aiCfg.customModel ? { model: aiCfg.customModel } : {}),
+          prompt: fullPromptText,
+        });
+
+        const sendCustomPost = async (url: string, body: string) =>
+          fetch(url, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               ...authHeaders,
             },
-            body: requestPayload,
+            body,
             signal: AbortSignal.timeout(25000),
           });
-          if (retryRes.status !== 405 && retryRes.status !== 404) {
+
+        let targetUrl = aiCfg.customUrl.toString();
+        let externalRes = await sendCustomPost(targetUrl, openAiPayload);
+
+        // If the user entered only the provider root domain (e.g. https://api.provedor.com) and got 405, retry /v1/chat/completions on the same origin (only if retry doesn't return an HTML SPA page)
+        if (
+          externalRes.status === 405 &&
+          (aiCfg.customUrl.pathname === '/' || aiCfg.customUrl.pathname === '')
+        ) {
+          const fallbackUrl = new URL('/v1/chat/completions', aiCfg.customUrl.origin).toString();
+          const retryRes = await sendCustomPost(fallbackUrl, openAiPayload);
+          const retryType = (retryRes.headers.get('content-type') || '').toLowerCase();
+          if (retryRes.status !== 405 && retryRes.status !== 404 && !retryType.includes('text/html')) {
             externalRes = retryRes;
             targetUrl = fallbackUrl;
           }
         }
 
-        const rawBody = await externalRes.text();
-        let payload: any = {};
+        let rawBody = await externalRes.text();
+
+        // If the custom API expects a `prompt` field instead of OpenAI `messages` (e.g. PROMPT_REQUIRED), retry with prompt payload
+        if (
+          !externalRes.ok &&
+          (externalRes.status === 400 || externalRes.status === 422) &&
+          /prompt/i.test(rawBody)
+        ) {
+          const promptRes = await sendCustomPost(targetUrl, promptPayloadWithMeta);
+          const promptBody = await promptRes.text();
+          if (promptRes.ok || (promptRes.status !== 400 && promptRes.status !== 422)) {
+            externalRes = promptRes;
+            rawBody = promptBody;
+          } else {
+            const minRes = await sendCustomPost(targetUrl, minimalPromptPayload);
+            externalRes = minRes;
+            rawBody = await minRes.text();
+          }
+        }
+
+        const trimmedBody = rawBody.trim();
+        const lowerBody = trimmedBody.toLowerCase();
+        const contentType = (externalRes.headers.get('content-type') || '').toLowerCase();
+        const looksHtml =
+          contentType.includes('text/html') ||
+          lowerBody.startsWith('<!doctype') ||
+          lowerBody.startsWith('<html');
+
+        if (looksHtml) {
+          return res.status(502).json({
+            error: `O endereço configurado em CUSTOM_AI_API_URL (${safeTargetDisplay}) retornou uma página HTML em vez de JSON. Esse endereço é uma página web comum, não a rota de API de chat do seu provedor.`,
+          });
+        }
+
+        let payload: any = null;
+        let parsedAsJson = false;
         try {
-          payload = rawBody ? JSON.parse(rawBody) : {};
+          payload = trimmedBody ? JSON.parse(trimmedBody) : {};
+          parsedAsJson = true;
         } catch {
           if (externalRes.status === 405) {
             return res.status(405).json({
-              error: `Erro HTTP 405 em CUSTOM_AI_API_URL (${aiCfg.customUrl.origin}${aiCfg.customUrl.pathname}): essa URL não aceita POST. Coloque o endereço completo da API de IA (ex: https://.../v1/chat/completions), e não a página principal do site.`,
+              error: `Erro HTTP 405 em CUSTOM_AI_API_URL (${safeTargetDisplay}): essa URL não aceita POST. Coloque o endereço completo da API de IA do seu provedor (ex: https://api.provedor.com/v1/chat/completions), e não a página principal de um site.`,
             });
           }
-          const looksHtml = rawBody.trim().toLowerCase().startsWith('<!doctype') || rawBody.trim().toLowerCase().startsWith('<html');
+          if (externalRes.ok && trimmedBody) {
+            return res.json({
+              reply: trimmedBody,
+              model: aiCfg.customModel || 'custom-api',
+              mode: 'custom_api',
+            });
+          }
           return res.status(502).json({
-            error: looksHtml
-              ? 'O endereço configurado em CUSTOM_AI_API_URL retornou uma página HTML em vez de JSON. Verifique se a URL aponta para a rota de API de chat.'
-              : `A API de IA configurada (${targetUrl}) retornou uma resposta fora do formato JSON.`,
+            error: `A API de IA configurada (${safeTargetDisplay}) retornou uma resposta fora do formato JSON.`,
           });
         }
 
         if (!externalRes.ok) {
           if (externalRes.status === 405) {
             return res.status(405).json({
-              error: `Erro HTTP 405 em CUSTOM_AI_API_URL (${aiCfg.customUrl.origin}${aiCfg.customUrl.pathname}): método POST não aceito nessa rota. Verifique se você colocou a URL completa do endpoint de chat do seu provedor (ex: https://.../v1/chat/completions) e não o endereço do seu próprio site.`,
+              error: `Erro HTTP 405 em CUSTOM_AI_API_URL (${safeTargetDisplay}): método POST não aceito nessa rota. Verifique se você colocou a URL completa do endpoint de chat do seu provedor (ex: https://.../v1/chat/completions) e não o endereço do seu próprio site.`,
             });
           }
-          const errMsg = payload?.error?.message || payload?.error || `HTTP ${externalRes.status}`;
+          const errMsg =
+            (parsedAsJson &&
+              (payload?.error?.message ||
+                (typeof payload?.error === 'string' ? payload.error : '') ||
+                (typeof payload?.message === 'string' ? payload.message : '') ||
+                (typeof payload?.code === 'string' ? payload.code : ''))) ||
+            `HTTP ${externalRes.status}`;
           return res.status(externalRes.status >= 400 ? externalRes.status : 502).json({
             error: `Erro na API de IA configurada (${aiCfg.activeEnvVarName}): ${errMsg}`,
           });
         }
 
-        const customReply =
-          payload?.choices?.[0]?.message?.content?.trim() ||
-          payload?.reply?.trim() ||
-          payload?.text?.trim() ||
-          payload?.message?.trim();
+        const firstString = (...candidates: unknown[]): string => {
+          for (const candidate of candidates) {
+            if (typeof candidate === 'string' && candidate.trim()) {
+              return candidate.trim();
+            }
+          }
+          return '';
+        };
+
+        const customReply = firstString(
+          payload,
+          payload?.choices?.[0]?.message?.content,
+          payload?.choices?.[0]?.text,
+          payload?.candidates?.[0]?.content?.parts?.[0]?.text,
+          payload?.reply,
+          payload?.response,
+          payload?.answer,
+          payload?.output,
+          payload?.result,
+          payload?.text,
+          payload?.content,
+          payload?.generated_text,
+          payload?.completion,
+          payload?.message,
+          payload?.data,
+          payload?.data?.reply,
+          payload?.data?.response,
+          payload?.data?.answer,
+          payload?.data?.output,
+          payload?.data?.result,
+          payload?.data?.text,
+          payload?.data?.content,
+          payload?.data?.message
+        );
 
         if (!customReply) {
           return res.status(502).json({ error: 'A API de IA externa retornou uma resposta vazia.' });
