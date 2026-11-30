@@ -12,6 +12,7 @@ import {
   ShoppingBag,
 } from 'lucide-react';
 import { BRAZIL_CITIES, findCityCoordinates } from '../data/seedCatalog';
+import { safeFetchJson } from '../utils/safeFetchJson';
 import {
   CartItem,
   Order,
@@ -117,7 +118,12 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
     setSubmitting(true);
     try {
       const cardLast4 = cardNumber.replace(/\D/g, '').slice(-4) || '4242';
-      const resp = await fetch('/api/payments/create-checkout', {
+      const resp = await safeFetchJson<{
+        providerName?: string;
+        paymentStatus?: string;
+        paymentCode?: string;
+        error?: string;
+      }>('/api/payments/create-checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -130,10 +136,10 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
         }),
       });
 
-      const checkoutData = await resp.json();
-      if (!resp.ok) {
-        throw new Error(checkoutData.error || 'Erro ao processar pagamento.');
+      if (!resp.ok || !resp.data) {
+        throw new Error(resp.errorText || 'Erro ao processar pagamento.');
       }
+      const checkoutData = resp.data;
 
       const destCoords = findCityCoordinates(deliveryCity);
       const nowIso = new Date().toISOString();
@@ -176,8 +182,8 @@ export const CheckoutDrawer: React.FC<CheckoutDrawerProps> = ({
       onClearCart();
       setGeneratedReceipt({
         method: paymentMethod,
-        code: checkoutData.paymentCode,
-        providerName: checkoutData.providerName,
+        code: String(checkoutData.paymentCode || ''),
+        providerName: checkoutData.providerName || selectedProviderId,
         total: subtotal,
       });
     } catch (err: unknown) {

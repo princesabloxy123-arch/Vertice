@@ -28,6 +28,7 @@ import {
   STARTER_SERVICES,
   STARTER_VIDEO_LINKS,
 } from './data/seedCatalog';
+import { safeFetchJson } from './utils/safeFetchJson';
 import {
   AppSection,
   CartItem,
@@ -85,11 +86,10 @@ function MainApp() {
 
   // Load payment providers from backend
   useEffect(() => {
-    fetch('/api/payments/providers')
-      .then((r) => r.json())
-      .then((data) => {
-        if (Array.isArray(data?.providers)) {
-          setProviders(data.providers);
+    safeFetchJson<{ providers?: PaymentProviderDescriptor[] }>('/api/payments/providers')
+      .then((res) => {
+        if (res.ok && Array.isArray(res.data?.providers)) {
+          setProviders(res.data.providers);
         }
       })
       .catch(() => {

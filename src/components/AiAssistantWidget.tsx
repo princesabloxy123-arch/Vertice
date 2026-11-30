@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { PartnerStore, Product, ServiceItem, UserProfile } from '../types';
+import { safeFetchJson } from '../utils/safeFetchJson';
 
 interface ChatMessage {
   id: string;
@@ -240,11 +241,10 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
-    fetch('/api/assistant/config')
-      .then((res) => res.json())
-      .then((data: AssistantServerConfig) => {
-        if (!cancelled && data && typeof data.configured === 'boolean') {
-          setServerConfig(data);
+    safeFetchJson<AssistantServerConfig>('/api/assistant/config')
+      .then((res) => {
+        if (!cancelled && res.ok && res.data && typeof res.data.configured === 'boolean') {
+          setServerConfig(res.data);
         }
       })
       .catch(() => {
@@ -323,18 +323,23 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
 
       setTtsLoadingId(messageId);
       try {
-        const res = await fetch('/api/assistant/tts', {
+        const res = await safeFetchJson<{
+          useBrowserSpeech?: boolean;
+          audioBase64?: string;
+          mimeType?: string;
+          error?: string;
+        }>('/api/assistant/tts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text }),
         });
 
-        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          throw new Error(data.error || 'Não foi possível reproduzir o áudio da resposta.');
+          throw new Error(res.errorText || 'Não foi possível reproduzir o áudio da resposta.');
         }
 
-        if (data.useBrowserSpeech || !data.audioBase64) {
+        const data = res.data;
+        if (!data || data.useBrowserSpeech || !data.audioBase64) {
           speakViaBrowser(messageId, text);
           return;
         }
@@ -392,7 +397,7 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
       setLoading(true);
 
       try {
-        const response = await fetch('/api/assistant/chat', {
+        const res = await safeFetchJson<{ reply?: string; error?: string }>('/api/assistant/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -429,12 +434,11 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
           }),
         });
 
-        const data = await response.json();
-        if (!response.ok) {
-          throw new Error(data.error || 'Falha ao consultar o assistente.');
+        if (!res.ok || !res.data) {
+          throw new Error(res.errorText || 'Falha ao consultar o assistente.');
         }
 
-        const replyText = data.reply || 'Sem resposta no momento.';
+        const replyText = res.data.reply || 'Sem resposta no momento.';
         const replyMsgId = createMessageId();
         setMessages((prev) => [
           ...prev,
@@ -599,19 +603,21 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
         setTranscribing(true);
         try {
           const audioBase64 = await blobToBase64(audioBlob);
-          const trRes = await fetch('/api/assistant/transcribe', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              audioBase64,
-              mimeType: recordedMime,
-            }),
-          });
-          const trData = await trRes.json().catch(() => ({}));
-          if (!trRes.ok) {
-            throw new Error(trData.error || 'Erro ao transcrever o áudio.');
+          const trRes = await safeFetchJson<{ transcript?: string; error?: string }>(
+            '/api/assistant/transcribe',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                audioBase64,
+                mimeType: recordedMime,
+              }),
+            }
+          );
+          if (!trRes.ok || !trRes.data) {
+            throw new Error(trRes.errorText || 'Erro ao transcrever o áudio.');
           }
-          const transcript = typeof trData.transcript === 'string' ? trData.transcript.trim() : '';
+          const transcript = typeof trRes.data.transcript === 'string' ? trRes.data.transcript.trim() : '';
           if (!transcript) {
             throw new Error('Não foi possível entender o áudio gravado.');
           }
